@@ -1,15 +1,15 @@
 {
   "files": {
-    "All-Direct.arrs": 134546,
+    "All-Direct.arrs": 134547,
     "Apple.arrs": 1838,
     "CN-Domains-1.arrs": 57635,
     "CN-Domains-2.arrs": 57634,
-    "CN-IP.arrs": 16631,
+    "CN-IP.arrs": 16632,
     "Foreign-Direct.arrs": 1310,
     "LAN.arrs": 173,
     "Steam-Direct.arrs": 16,
     "Tesla.arrs": 13
   },
-  "release_tag": "rules-2026.11.29",
-  "updated_at": "2026-11-29T00:10:39Z"
+  "release_tag": "rules-2026.11.30",
+  "updated_at": "2026-11-30T00:59:42Z"
 }
