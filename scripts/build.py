@@ -1237,6 +1237,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             f"{MAX_RULES_PER_SET} rule limit"
         )
 
+    # Anywhere 2.3-2.5 reject a set over 100,000 rules; 2.6 raised the cap to
+    # 200,000. Keep the merged set for current releases and also publish two
+    # balanced parts so older clients can use four subscriptions instead.
+    all_direct_parts = split_even(all_direct, 100_000, min_parts=2)
+
     cn_parts = split_even(cn_domains, args.limit, min_parts=2)
     outputs: list[tuple[str, str, list[Rule], str, int]] = []
     for index, part in enumerate(cn_parts, start=1):
@@ -1328,6 +1333,16 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 "Merged CN + Apple + Microsoft + Steam + Games + Game-Downloads + OneDrive + Custom + LAN",
                 1,
             ),
+            *[
+                (
+                    f"All-Direct-{index}.arrs",
+                    f"全部直连 {index}/{len(all_direct_parts)}（旧版兼容）",
+                    part,
+                    "Merged CN + Apple + Microsoft + Steam + Games + Game-Downloads + OneDrive + Custom + LAN (split)",
+                    1,
+                )
+                for index, part in enumerate(all_direct_parts, start=1)
+            ],
             (
                 "Proxy.arrs",
                 "代理（gfw / proxy / Telegram / Steam）",
@@ -1436,6 +1451,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "telegram_ip": len(telegram_ip),
             "reject": len(reject),
             "all_direct": len(all_direct),
+            "all_direct_parts": [len(part) for part in all_direct_parts],
         },
     }
     (out_dir / "manifest.json").write_text(
@@ -1457,6 +1473,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     )
 
     base_url = f"https://github.com/{args.repo}/releases/latest/download"
+    part_links = "\n".join(
+        f"- [All-Direct-{index}.arrs]({base_url}/All-Direct-{index}.arrs) "
+        f"（{len(part):,} 条，DIRECT）"
+        for index, part in enumerate(all_direct_parts, start=1)
+    )
     notes = f"""# Anywhere 分流规则 {release_date.replace('.', '-')}
 
 ## 订阅（3 个）
@@ -1464,28 +1485,42 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 | 文件 | 动作 | 内容 |
 | --- | --- | --- |
 | `All-Direct.arrs` | DIRECT | 国内域名/IP、Apple、微软中国区、Steam 中国区与下载、游戏下载、OneDrive 同步、自定义域名、局域网 |
-| `Proxy.arrs` | 手动设 PROXY | gfw、proxy、Telegram、Steam 商店/社区/登录/CM |
+| `Proxy.arrs` | 具体代理节点/链 | gfw、proxy、Telegram、Steam 商店/社区/登录/CM |
 | `Reject.arrs` | REJECT | iCloud 私人中继 |
 
-- [All-Direct.arrs]({base_url}/All-Direct.arrs)
-- [Proxy.arrs]({base_url}/Proxy.arrs)
-- [Reject.arrs]({base_url}/Reject.arrs)
+- [All-Direct.arrs]({base_url}/All-Direct.arrs)（{len(all_direct):,} 条）
+- [Proxy.arrs]({base_url}/Proxy.arrs)（{len(proxy):,} 条）
+- [Reject.arrs]({base_url}/Reject.arrs)（{len(reject):,} 条）
 
 > 这 3 个都是 **Routing** 里的 `.arrs` 规则订阅，不是 Modules 模块。
 
-> `All-Direct.arrs` 当前 {len(all_direct):,} 条，需要支持单集 20 万条的 Anywhere 版本。
+> **`PROXY` 不是固定代理，它表示“跟随默认路由”。** 如果默认路由是 Direct，`Proxy.arrs` 选 `PROXY` 会让所有代理规则走直连，表现就是“代理不通”。请把动作直接选成你的具体代理节点/链；只有确认默认路由就是该代理时，`PROXY` 才等价。
 
 ## 使用方法
 
-1. 路由模式选 **Rule**，默认路由选代理。
+1. 路由模式选 **Rule**，默认路由选你要用的代理节点/链，不要选 Direct 配置。
 2. 在 **Routing** 添加 `All-Direct.arrs`，动作设为 **DIRECT**。
-3. 在 **Routing** 添加 `Proxy.arrs`，动作设为 **PROXY**。
+3. 在 **Routing** 添加 `Proxy.arrs`，动作设为**你的具体代理节点/链**。
 4. 在 **Routing** 添加 `Reject.arrs`，动作设为 **REJECT**。
 5. 内置服务保持 **Default**。
 6. **国家分流 (Country Bypass)**：建议保留并选 **中国 (CN)** 作为国内流量的额外兜底；它在最底层，不会覆盖上面三个集合。若希望只由规则文件决定，可关闭。
 7. **阻止 DNS 泄漏 (Prevent DNS Leak)**：建议开启；未命中的域名不再本地解析 IP 兜底，减少 DNS 泄漏。国内长尾域名如未收录会走代理，可加入 `Custom-Direct`。
 
-> `Proxy.arrs` 的文件头只能是 Default，首次导入后手动选一次 **PROXY**；订阅刷新不会覆盖本地动作。
+> `Proxy.arrs` 的文件头只能是 Default，首次导入后请手动选一次；订阅刷新不会覆盖本地动作。`All-Direct.arrs` 和 `Reject.arrs` 会通过文件头分别自动设为 DIRECT / REJECT。
+
+## 代理不通时先查这 3 处
+
+1. **Routing 列表**：`All-Direct` 是 **DIRECT**；`Proxy` 指向**具体代理节点/链**（或确认默认路由就是该代理）；`Reject` 是 **REJECT**。`Proxy` 若显示 **Default**，会落在 Neutral 层，被 User 层的 DIRECT 规则压住。
+2. **路由模式**：必须是 **Rule**。Direct 模式不加载规则；Global 模式全部走默认路由。
+3. **请求日志**：`www.google.com` 应走你的代理节点；`www.baidu.com` 应 DIRECT；`mask.icloud.com` 应 REJECT。若 `www.google.com` 显示 Direct，优先检查第 1、2 项。
+
+## 旧版兼容（Anywhere ≤ 2.5 / 单集 10 万条）
+
+Anywhere 2.3 源码里 `maxRuleCount = 100000`，`All-Direct.arrs` 会被整包拒绝。旧版改用下面两个文件替代 `All-Direct`，连同 `Proxy`、`Reject` 共 **4 个订阅**：
+
+{part_links}
+
+> `All-Direct` 和 `Proxy` 的 JSON 体积分别约 4.6 MB、0.9 MB，超过 Anywhere iCloud 单条 900 KB 同步上限；多设备使用时请在每台设备单独添加订阅。
 
 ## 规则内容
 

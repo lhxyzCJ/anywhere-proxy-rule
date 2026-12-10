@@ -1,5 +1,7 @@
 {
   "files": {
+    "All-Direct-1.arrs": 67812,
+    "All-Direct-2.arrs": 67812,
     "All-Direct.arrs": 135624,
     "Apple.arrs": 1841,
     "CN-Domains-1.arrs": 57370,
@@ -20,5 +22,5 @@
     "iCloud-Relay-Reject.arrs": 2
   },
   "release_tag": "rules-2026.12.10",
-  "updated_at": "2026-12-10T04:32:45Z"
+  "updated_at": "2026-12-10T06:27:43Z"
 }

@@ -36,6 +36,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: python scripts/build.py --out dist
 
+      - name: Verify rule sets
+        run: python scripts/verify.py --dir dist
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
