@@ -10,6 +10,7 @@ Routing model (mirrors the reference Stash configuration):
     Games-CN.arrs, Game-Downloads.arrs, OneDrive-Sync.arrs,
     Custom-Direct.arrs, LAN.arrs -> DIRECT
   * iCloud-Relay-Reject.arrs -> REJECT
+  * Policy.amod bundles the PROXY and REJECT sets into one module subscription
 
 gfw / proxy / Telegram domains are removed from every DIRECT set, so the
 default proxy wins even when a domain also appears in a Chinese rule source.
@@ -29,6 +30,7 @@ import re
 import sys
 import time
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -42,6 +44,7 @@ USER_AGENT = "anywhere-proxy-rule/2.0 (+https://github.com/lhxyzCJ/anywhere-prox
 # documentation still mentions 100,000).  Individual CN sets are still split
 # conservatively so they also work on older builds.
 MAX_RULES_PER_SET = 200_000
+MODULE_MAX_ENCODED_BYTES = 900_000
 DEFAULT_SPLIT_LIMIT = 90_000
 CHINA_TZ = timezone(timedelta(hours=8))
 
@@ -634,6 +637,20 @@ def dedupe_sorted(rules: Iterable[Rule]) -> list[Rule]:
     return sorted(set(rules), key=lambda rule: (rule[0], rule[1]))
 
 
+def collapse_suffixes(rules: Iterable[Rule]) -> list[Rule]:
+    """Drop suffixes already covered by a shorter suffix in the same set."""
+    ordered = dedupe_sorted(rules)
+    suffixes = {value for rule_type, value in ordered if rule_type == 2}
+    result: list[Rule] = []
+    for rule_type, value in ordered:
+        if rule_type == 2:
+            labels = value.split(".")
+            if any(".".join(labels[index:]) in suffixes for index in range(1, len(labels))):
+                continue
+        result.append((rule_type, value))
+    return result
+
+
 def denied_direct_value(value: str, denylist: set[str]) -> bool:
     return any(value == blocked or value.endswith("." + blocked) for blocked in denylist)
 
@@ -895,6 +912,149 @@ def validate_arrs(path: Path, expected_rules: int, expected_routing: int = 1) ->
         raise RuntimeError(f"{path}: {count} rules exceeds the {MAX_RULES_PER_SET} limit")
     if len(seen) != count:
         raise RuntimeError(f"{path}: duplicate rules found")
+
+
+def module_encoded_size(
+    module_name: str,
+    sections: list[tuple[str, int, list[Rule]]],
+    repo: str,
+    subscription_name: str = "Policy.amod",
+    updated_at: float = 788_000_000.0,
+) -> int:
+    """Estimate the UTF-8 JSON size Anywhere stores for a module."""
+    module = {
+        "id": "00000000-0000-0000-0000-000000000000",
+        "name": module_name,
+        "enabled": True,
+        "subscriptionURL": f"https://github.com/{repo}/releases/latest/download/{subscription_name}",
+        "routingRuleSets": [],
+        "mitmRuleSets": [],
+        "updatedAt": updated_at,
+    }
+    for index, (name, _routing, rules) in enumerate(sections, start=1):
+        module["routingRuleSets"].append(
+            {
+                "id": f"00000000-0000-0000-0000-{index:012d}",
+                "name": name,
+                "rules": [{"type": rule_type, "value": value} for rule_type, value in rules],
+            }
+        )
+    encoded = json.dumps(
+        module,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return len(encoded)
+
+
+def write_amod(
+    path: Path,
+    module_name: str,
+    sections: list[tuple[str, int, list[Rule]]],
+    source_note: str,
+    generated_at: str,
+) -> dict[str, object]:
+    """Write a module that bundles routing sets with different actions."""
+    lines = [
+        f"name = {module_name}",
+        f"# Generated at {generated_at}",
+        f"# Source: {source_note}",
+        "",
+    ]
+    set_info: list[dict[str, object]] = []
+    for name, routing, rules in sections:
+        if routing not in (0, 1, 2):
+            raise ValueError(f"routing must be 0 (Default), 1 (DIRECT) or 2 (REJECT), got {routing}")
+        lines.extend(
+            [
+                "[Routing]",
+                f"name = {name}",
+                f"routing = {routing}",
+                f"# Rules: {len(rules)}",
+                "",
+            ]
+        )
+        lines.extend(f"{rule_type}, {value}" for rule_type, value in rules)
+        lines.append("")
+        set_info.append({"name": name, "rules": len(rules), "routing": routing})
+
+    data = "\n".join(lines).encode("utf-8")
+    path.write_bytes(data)
+    return {
+        "file": path.name,
+        "name": module_name,
+        "rules": sum(len(rules) for _name, _routing, rules in sections),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "routing": "MODULE",
+        "sets": set_info,
+    }
+
+
+def validate_amod(path: Path, expected: list[tuple[str, int, int]]) -> None:
+    """Re-parse a generated .amod file and verify every section."""
+    module_name = ""
+    sections: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.lower() == "[routing]":
+            current = {"name": "", "routing": None, "rules": []}
+            sections.append(current)
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            raise RuntimeError(f"{path}: unsupported section {line}")
+        if not line or line.startswith("#") or line.startswith("//"):
+            continue
+        if "=" in line:
+            key, value = line.split("=", 1)
+            key = key.strip().lower()
+            value = value.strip()
+            if current is None:
+                if key == "name":
+                    module_name = value
+                continue
+            if key == "name":
+                current["name"] = value
+            elif key == "routing":
+                if value not in {"0", "1", "2"}:
+                    raise RuntimeError(f"{path}: routing header must be 0, 1 or 2, got {value!r}")
+                current["routing"] = int(value)
+            continue
+        if current is None:
+            continue
+        if "," not in line:
+            raise RuntimeError(f"{path}: invalid rule line: {line!r}")
+        prefix, value = line.split(",", 1)
+        prefix = prefix.strip()
+        value = value.strip()
+        if prefix not in {"0", "1", "2", "3"} or not value:
+            raise RuntimeError(f"{path}: invalid rule line: {line!r}")
+        if len(value.encode("utf-8")) > 65_535:
+            raise RuntimeError(f"{path}: rule value is too long")
+        current["rules"].append((int(prefix), value))
+
+    if not module_name:
+        raise RuntimeError(f"{path}: missing module name header")
+    if len(sections) != len(expected):
+        raise RuntimeError(f"{path}: wrote {len(sections)} sections, expected {len(expected)}")
+
+    for section, (name, routing, count) in zip(sections, expected):
+        if section["name"] != name:
+            raise RuntimeError(f"{path}: section name is {section['name']!r}, expected {name!r}")
+        if section["routing"] != routing:
+            raise RuntimeError(
+                f"{path}: section {name!r} routing is {section['routing']!r}, expected {routing}"
+            )
+        rules = section["rules"]
+        if not isinstance(rules, list) or len(rules) != count:
+            raise RuntimeError(f"{path}: section {name!r} wrote {count} rules but parsed {len(rules)}")
+        if len(set(rules)) != len(rules):
+            raise RuntimeError(f"{path}: section {name!r} contains duplicate rules")
+        if count > MAX_RULES_PER_SET:
+            raise RuntimeError(f"{path}: section {name!r} exceeds the {MAX_RULES_PER_SET} rule limit")
 
 
 def require(label: str, rules: list[Rule], minimum: int) -> None:
@@ -1194,6 +1354,24 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         explicit_direct_suffixes,
     )
 
+    # One module can carry both the PROXY and REJECT sets.  Collapse redundant
+    # subdomains so the module stays under Anywhere's 900,000-byte JSON limit;
+    # suffix matching semantics are unchanged by the collapse.
+    module_proxy = collapse_suffixes(
+        dedupe_sorted(set(proxy_force) | set(telegram_ip))
+    )
+    module_reject = reject
+    module_sections = [
+        ("Proxy", 0, module_proxy),
+        ("Reject", 2, module_reject),
+    ]
+    module_size = module_encoded_size("Policy", module_sections, args.repo)
+    if module_size > MODULE_MAX_ENCODED_BYTES:
+        raise RuntimeError(
+            f"Policy module encodes to {module_size} bytes, exceeding "
+            f"Anywhere's {MODULE_MAX_ENCODED_BYTES}-byte limit"
+        )
+
     require("CN domains", cn_domains, 80_000)
     require("CN IP", cn_ip, 12_000)
     require("Apple", apple, 1_500)
@@ -1348,7 +1526,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for stale in list(out_dir.glob("*.arrs")) + [
+    for stale in list(out_dir.glob("*.arrs")) + list(out_dir.glob("*.amod")) + [
         out_dir / "manifest.json",
         out_dir / "RELEASE_NOTES.md",
         out_dir / "SHA256SUMS",
@@ -1371,6 +1549,26 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             }
         )
         print(f"wrote {path} ({len(rules)} rules)", flush=True)
+
+    amod_path = out_dir / "Policy.amod"
+    amod_info = write_amod(
+        amod_path,
+        "Policy",
+        module_sections,
+        "Merged gfw / proxy / Telegram / Steam PROXY and iCloud Private Relay REJECT",
+        generated_at,
+    )
+    validate_amod(
+        amod_path,
+        [(name, routing, len(rules)) for name, routing, rules in module_sections],
+    )
+    amod_info["encoded_bytes"] = module_size
+    amod_info["source"] = "Merged gfw / proxy / Telegram / Steam PROXY and iCloud Private Relay REJECT"
+    files.append(amod_info)
+    print(
+        f"wrote {amod_path} ({amod_info['rules']} rules, {module_size} encoded bytes)",
+        flush=True,
+    )
 
     source_info: dict[str, dict[str, object]] = {}
     for spec in DOWNLOADS:
@@ -1414,6 +1612,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "gfw_proxy": len(proxy_force),
             "telegram_ip": len(telegram_ip),
             "reject": len(reject),
+            "policy_module": len(module_proxy) + len(module_reject),
             "all_direct": len(all_direct),
         },
     }
@@ -1436,72 +1635,33 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     )
 
     base_url = f"https://github.com/{args.repo}/releases/latest/download"
-    table = "\n".join(
-        f"| `{item['file']}` | {item['rules']:,} | {item['routing']} | {item['name']} | [订阅]({base_url}/{item['file']}) |"
-        for item in files
-    )
     notes = f"""# Anywhere 分流规则 {release_date.replace('.', '-')}
 
-每日自动构建。默认国外走代理；gfw / proxy / Telegram / Steam 商店社区登录强制代理；国内、Apple、微软中国区、Steam 中国区与下载 CDN、国内游戏平台、游戏下载 CDN、OneDrive 同步、自定义直连域名和局域网走 DIRECT；iCloud 私人中继 REJECT。
+## 订阅（2 个）
 
-数据源：[Loyalsoldier/clash-rules](https://github.com/Loyalsoldier/clash-rules)、[blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)、[KaringX/karing-ruleset](https://github.com/KaringX/karing-ruleset)、[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)、[XTLS/Xray-rules-dat](https://github.com/XTLS/Xray-rules-dat)、[ACL4SSR](https://github.com/ACL4SSR/ACL4SSR)。
+| 文件 | 动作 | 内容 |
+| --- | --- | --- |
+| `All-Direct.arrs` | DIRECT | 国内域名/IP、Apple、微软中国区、Steam 中国区与下载、游戏下载、OneDrive 同步、自定义域名、局域网 |
+| `Policy.amod` | 模块 | `Proxy` 设为 PROXY；`Reject` 设为 REJECT |
 
-## 订阅地址
+- [All-Direct.arrs]({base_url}/All-Direct.arrs)
+- [Policy.amod]({base_url}/Policy.amod)
 
-| 文件 | 条数 | 动作 | 用途 | 链接 |
-| --- | ---: | --- | --- | --- |
-{table}
+## 使用方法
 
-> **推荐组合：`All-Direct.arrs`（DIRECT）+ `GFW-Proxy.arrs`（PROXY）+ `Telegram-IP.arrs`（PROXY）+ `iCloud-Relay-Reject.arrs`（REJECT）。**
-> 当前 Anywhere 代码允许每套 200,000 条；旧版若仍限制 100,000 条会拒绝 `All-Direct.arrs`，请更新 App 或使用拆分订阅。
->
-> 拆分方案：`CN-Domains-1.arrs` 和 `CN-Domains-2.arrs` 必须同时添加；其余 DIRECT 集合同样可用。
->
-> `GFW-Proxy.arrs` / `Telegram-IP.arrs` 的文件头是 `routing = 0`（Default）。Anywhere 的 `.arrs` 头只支持 Default / DIRECT / REJECT，无法预置 PROXY，导入后请手动把这两个集合指派为 **PROXY**，并放在所有直连集合上方。
->
-> `iCloud-Relay-Reject.arrs` 首次导入会自动设为 **REJECT**。
->
-> `Steam-Direct.arrs` 只包含下载 CDN；`Steam-CN.arrs` 只包含 Steam 中国区平台。Steam 商店、社区、登录、聊天、CM 和 `steamserver.net` 仍走默认代理。
+1. 路由模式选 **Rule**，默认路由选代理。
+2. 添加 `All-Direct.arrs`，动作设为 **DIRECT**。
+3. 添加 `Policy.amod`，把模块内的 `Proxy` 设为 **PROXY**，`Reject` 保持 **REJECT**；将模块放在 `All-Direct` 上方。
+4. Country Bypass 可选 **中国 (CN)**；`Proxy` 在 User 层，会压过它。
+5. 内置服务保持 **Default**。
 
-## 在 Anywhere 中配置
+> `Proxy` 的 PROXY 动作首次导入时手动选一次，订阅刷新不会覆盖。
 
-1. 路由模式选择 **Rule**，默认路由选择你的代理节点或代理链。
-2. 添加 `All-Direct.arrs`，动作设为 **DIRECT**；或改用拆分订阅，全部设 **DIRECT**。
-3. 添加 `GFW-Proxy.arrs`、`Telegram-IP.arrs`，动作设为 **PROXY**，放在直连集合上方。
-4. 添加 `iCloud-Relay-Reject.arrs`，动作设为 **REJECT**，放在最上方。
-5. `Routing → Country Bypass` 可选择 **中国 (CN)**；即使开启，`GFW-Proxy` / `Telegram-IP` 也在 User 层压过 Country Bypass。
-6. 内置服务规则保持 **Default**，不要批量指派 PROXY。
-7. 如需广告拦截，把 `ADBlock` 设置为 **REJECT**。
-8. 如果开启了 **Prevent DNS Leak**，未匹配的国内域名不会再按解析 IP 回退到 Country Bypass，必须依赖完整的 `CN-Domains` 列表。
-9. Stash 配置里的 `SCRIPT,quic,REJECT` 和 DoH/DNS 设置无法写进 `.arrs`。需要时在 Anywhere 的 **Purify** 中开启 QUIC 快速失败，并在 **DNS** 中分别配置 Local Requests 和 Proxies 的解析器。
+## 规则内容
 
-## 本次构建
-
-- 生成时间：`{generated_at}`
-- 国内域名：{len(cn_domains):,} 条，拆成 {len(cn_parts)} 个文件
-- 国内 IP：{len(cn_ip):,} 条
-- Apple / iCloud：{len(apple):,} 条
-- 微软中国区：{len(microsoft_cn):,} 条
-- Steam 中国区：{len(steam_cn):,} 条
-- Steam 下载直连：{len(steam):,} 条
-- 国内游戏平台：{len(games_cn):,} 条
-- 游戏下载 CDN：{len(game_downloads):,} 条
-- OneDrive 同步：{len(onedrive_sync):,} 条
-- 自定义直连：{len(custom_direct):,} 条
-- 局域网：{len(lan):,} 条
-- gfw / proxy / Telegram / Steam 代理域名：{len(proxy_force):,} 条
-- Telegram IP：{len(telegram_ip):,} 条
-- iCloud 私人中继拦截：{len(reject):,} 条
-- gfw / Telegram 域名已从所有 DIRECT 集合剔除；proxy 列表额外从国内域名 / IP 集合剔除；`Custom-Direct`、`cm.steampowered.com`、`steamcontent.com`、OneDrive 同步域名作为显式直连例外保留
-- `GFW-Proxy` 已排除 Apple / 微软 / Steam / 游戏 / OneDrive / 自定义 / 局域网等显式直连类别，避免同后缀冲突
-- Steam 商店、社区、登录、CM 等非下载域名不会进入 DIRECT 集合
-- DNS 泄漏测试域名（`browserleaks.com`、`dnsleaktest.com`、`ipleak.net` 等）不会进入 DIRECT 集合
-
-规则文件只声明匹配范围；动作需要在 Anywhere 里按上表指派。文件的 `routing` 头只在首次导入时写入初始动作（`1` = DIRECT、`2` = REJECT、`0` = Default），订阅刷新不会覆盖本地动作。
-
-## 文件校验
-
-`SHA256SUMS` 和 `manifest.json` 随 Release 一起发布。
+- **DIRECT**：国内域名与 IP、Apple/iCloud、微软中国区、Steam 中国区与下载 CDN、国内游戏平台、游戏下载 CDN、OneDrive 同步、自定义域名、局域网。
+- **PROXY**：gfw、proxy、Telegram、Steam 商店/社区/登录/CM。
+- **REJECT**：`mask.icloud.com`、`mask-h2.icloud.com`。
 """
     (out_dir / "RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
 

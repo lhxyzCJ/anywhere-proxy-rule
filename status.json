@@ -12,11 +12,12 @@
     "LAN.arrs": 173,
     "Microsoft-CN.arrs": 189,
     "OneDrive-Sync.arrs": 3,
+    "Policy.amod": 25298,
     "Steam-CN.arrs": 17,
     "Steam-Direct.arrs": 14,
     "Telegram-IP.arrs": 12,
     "iCloud-Relay-Reject.arrs": 2
   },
   "release_tag": "rules-2026.12.10",
-  "updated_at": "2026-12-10T03:46:28Z"
+  "updated_at": "2026-12-10T04:12:46Z"
 }
