@@ -11,6 +11,8 @@
 | [`Reject.arrs`](https://github.com/lhxyzCJ/anywhere-proxy-rule/releases/latest/download/Reject.arrs) | REJECT | iCloud 私人中继 |
 
 > 这 3 个都是 **Routing** 里的 `.arrs` 规则订阅，不是 Modules 模块。Release 同时保留拆分规则文件，日常只添加上面 3 个。
+>
+> `All-Direct.arrs` 约 13.6 万条，需要较新的 Anywhere（单集上限 20 万条）。
 
 ## 使用方法
 

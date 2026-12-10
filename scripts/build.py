@@ -1473,6 +1473,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
 > 这 3 个都是 **Routing** 里的 `.arrs` 规则订阅，不是 Modules 模块。
 
+> `All-Direct.arrs` 当前 {len(all_direct):,} 条，需要支持单集 20 万条的 Anywhere 版本。
+
 ## 使用方法
 
 1. 路由模式选 **Rule**，默认路由选代理。
