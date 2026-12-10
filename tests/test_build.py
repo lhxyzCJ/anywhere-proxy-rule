@@ -71,6 +71,58 @@ class RuleTests(unittest.TestCase):
             [(2, "apple.com")],
         )
 
+    def test_under_any_is_label_aligned(self):
+        suffixes = {"example.com", "steamcontent.com"}
+        self.assertTrue(build.under_any("example.com", suffixes))
+        self.assertTrue(build.under_any("api.example.com", suffixes))
+        self.assertFalse(build.under_any("myexample.com", suffixes))
+        self.assertFalse(build.under_any("example.com.evil.net", suffixes))
+
+    def test_gfw_filter_keeps_direct_priority(self):
+        rules = [
+            (2, "google.com"),
+            (2, "sub.google.com"),
+            (2, "tingyun.com"),
+            (2, "mask.icloud.com"),
+            (2, "example.com"),
+        ]
+        self.assertEqual(
+            build.filter_gfw_rules(rules),
+            [(2, "google.com"), (2, "sub.google.com"), (2, "example.com")],
+        )
+
+    def test_strip_proxy_direct_keeps_explicit_direct_exceptions(self):
+        rules = [
+            (2, "google.com"),
+            (2, "steamcontent.com"),
+            (2, "cm.steampowered.com"),
+            (2, "example.cn"),
+        ]
+        self.assertEqual(
+            build.strip_proxy_direct(rules, {"google.com", "steamcontent.com", "steampowered.com"}),
+            [(2, "steamcontent.com"), (2, "cm.steampowered.com"), (2, "example.cn")],
+        )
+
+    def test_safe_steam_cn_drops_proxy_steam_domains(self):
+        rules = [
+            (2, "steamchina.com"),
+            (2, "csgo.com.cn"),
+            (2, "steamserver.net"),
+            (2, "steamusercontent.com"),
+            (2, "steampowered.com"),
+        ]
+        self.assertEqual(
+            build.safe_steam_cn(rules),
+            [(2, "steamchina.com"), (2, "csgo.com.cn")],
+        )
+
+    def test_subtract_networks(self):
+        rules = [(0, "91.108.4.0/24"), (0, "1.2.3.0/24"), (1, "2001:db8::/64")]
+        self.assertEqual(
+            build.subtract_networks(rules, ["91.108.4.0/22", "2001:db8::/48"]),
+            [(0, "1.2.3.0/24")],
+        )
+
     def test_only_steam_download_domains_are_direct(self):
         rules = [
             (2, "steamcontent.com"),
@@ -226,6 +278,22 @@ class ValidateTests(unittest.TestCase):
                 "2026-01-01T00:00:00Z",
             )
             build.validate_arrs(path, 2)
+
+    def test_validate_default_and_reject_routing(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            proxy_path = Path(directory) / "proxy.arrs"
+            build.write_arrs(
+                proxy_path, "proxy", [(2, "google.com")], "unit test", "2026-01-01T00:00:00Z", routing=0
+            )
+            build.validate_arrs(proxy_path, 1, 0)
+
+            reject_path = Path(directory) / "reject.arrs"
+            build.write_arrs(
+                reject_path, "reject", [(2, "mask.icloud.com")], "unit test", "2026-01-01T00:00:00Z", routing=2
+            )
+            build.validate_arrs(reject_path, 1, 2)
 
 
 if __name__ == "__main__":

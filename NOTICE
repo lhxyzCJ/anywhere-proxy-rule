@@ -13,6 +13,10 @@ Rule data in the generated .arrs files is derived from these upstream projects:
   See the upstream repository for its license and source attribution.
   The repository credits MetaCubeX, ACL4SSR and XTLS/Xray rule data.
 
+  MetaCubeX/meta-rules-dat
+  https://github.com/MetaCubeX/meta-rules-dat
+  Licensed under GPL-3.0
+
   XTLS/Xray-rules-dat
   https://github.com/XTLS/Xray-rules-dat
   Licensed under GPL-3.0

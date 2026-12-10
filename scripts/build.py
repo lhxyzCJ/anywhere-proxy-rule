@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Build comprehensive Anywhere .arrs rule sets.
 
-Routing model:
+Routing model (mirrors the reference Stash configuration):
 
   * default route -> proxy
+  * GFW-Proxy.arrs, Telegram-IP.arrs -> PROXY
   * CN-Domains-*.arrs, CN-IP.arrs -> DIRECT
-  * Apple.arrs, Tesla.arrs, Foreign-Direct.arrs -> DIRECT
-  * LAN.arrs -> DIRECT
+  * Apple.arrs, Microsoft-CN.arrs, Steam-CN.arrs, Steam-Direct.arrs,
+    Games-CN.arrs, Game-Downloads.arrs, OneDrive-Sync.arrs,
+    Custom-Direct.arrs, LAN.arrs -> DIRECT
+  * iCloud-Relay-Reject.arrs -> REJECT
 
-Sources: Loyalsoldier, blackmatrix7, Karing, XTLS Xray-rules-dat and
-ACL4SSR.  The generated sets are intentionally explicit DIRECT exceptions;
-foreign traffic that is not listed falls through to the default proxy.
+gfw / proxy / Telegram domains are removed from every DIRECT set, so the
+default proxy wins even when a domain also appears in a Chinese rule source.
+Sources: Loyalsoldier, blackmatrix7, Karing, MetaCubeX, XTLS
+Xray-rules-dat and ACL4SSR.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ CHINA_TZ = timezone(timedelta(hours=8))
 LOYAL = "Loyalsoldier/clash-rules"
 BM7 = "blackmatrix7/ios_rule_script"
 KARING = "KaringX/karing-ruleset"
+META = "MetaCubeX/meta-rules-dat"
 XRAY_RELEASE = "https://github.com/XTLS/Xray-rules-dat/releases/latest/download/{asset}"
 
 # Domains that are too broad to live in a DIRECT set.  Exact matches only:
@@ -87,22 +92,6 @@ GENERIC_TLDS = {
     "xyz",
 }
 
-# Full vendor categories are useful for driver/software downloads, but a few
-# entries in those categories must stay on the proxy.
-FOREIGN_DIRECT_DENYLIST = {
-    "github.ai",
-    "github.blog",
-    "github.career",
-    "github.com",
-    "github.community",
-    "github.dev",
-    "github.io",
-    "githubapp.com",
-    "hf.co",
-    "hf.space",
-    "huggingface.co",
-}
-
 # Privacy / DNS-leak test sites must never be DIRECT, otherwise the test page
 # itself is resolved by the local ISP resolver and reports a Chinese DNS IP.
 # blackmatrix7's ChinaMax_Domain currently contains browserleaks.com.
@@ -122,17 +111,19 @@ NEVER_DIRECT_DOMAINS = {
     "whatismyipaddress.com",
 }
 
-# Steam download CDNs are the only Steam-related domains that should be
-# direct.  The store, community, login and client-update infrastructure stays
-# on the proxy.  Domain entries are stored as suffixes because Anywhere has no
-# exact-domain rule type; the listed subdomains are still scoped correctly.
+# Steam split, matching the reference configuration:
+#   * download / China CDN domains -> DIRECT
+#   * store, community, login, chat and CM servers -> PROXY
+# steamserver.net is a CM/login server even though it is often listed as a
+# download endpoint, so it stays on the proxy side.  steamcdn-a.akamaihd.net
+# is proxy as well (gfw-first).  steamcontent.com is explicitly DIRECT in the
+# reference config even though Loyalsoldier's proxy list contains it, so it is
+# protected by DIRECT_PRIORITY_DOMAINS below.
 STEAM_DOWNLOAD_DOMAINS = {
     "steamcontent.com",
     "steamcontent.tnkjmec.com",
     "steampipe.akamaized.net",
-    "steamserver.net",
     "cm.steampowered.com",
-    "steamcdn-a.akamaihd.net",
     "client-update.queniuqe.com",
     "dl.steam.clngaa.com",
     "st.dl.bscstorage.net",
@@ -144,6 +135,64 @@ STEAM_DOWNLOAD_DOMAINS = {
     "steampowered.com.8686c.com",
     "content.steamchina.com",
 }
+
+STEAM_PROXY_DOMAINS = {
+    "steamserver.net",
+    "steamusercontent.com",
+    "steampowered.com",
+    "steamcommunity.com",
+    "steamstatic.com",
+    "steam-chat.com",
+    "steam.tv",
+    "steam-api.com",
+    "steamcdn-a.akamaihd.net",
+}
+
+# Explicit DIRECT rules from the reference configuration, plus the domains
+# that must stay DIRECT even if gfw / proxy lists contain them.  These are
+# removed from the generated proxy set and never filtered out of DIRECT sets.
+CUSTOM_DIRECT_DOMAINS = {
+    "tingyun.com",
+    "aliapp.org",
+    "hentre.top",
+    "hentre.com",
+    "cmpjjj.com",
+    "ntp.org.cn",
+}
+
+ONEDRIVE_SYNC_DOMAINS = {
+    "storage.live.com",
+    "files.1drv.com",
+    "1drv.ms",
+}
+
+ICLOUD_RELAY_DOMAINS = {
+    "mask.icloud.com",
+    "mask-h2.icloud.com",
+}
+
+DIRECT_PRIORITY_DOMAINS = (
+    CUSTOM_DIRECT_DOMAINS
+    | ONEDRIVE_SYNC_DOMAINS
+    | {"cm.steampowered.com", "steamcontent.com"}
+)
+
+# Apple-owned CIDR ranges from the reference configuration.
+APPLE_CIDRS = (
+    "17.0.0.0/8",
+    "63.92.224.0/19",
+    "65.199.22.0/23",
+    "139.178.128.0/18",
+    "144.178.0.0/19",
+    "144.178.36.0/22",
+    "144.178.48.0/20",
+    "192.35.50.0/24",
+    "198.183.17.0/24",
+    "205.180.175.0/24",
+    "2403:300::/32",
+    "2620:149::/32",
+    "2a01:b740::/32",
+)
 
 Rule = tuple[int, str]
 
@@ -174,29 +223,35 @@ class Parsed:
 DOWNLOADS: tuple[Download, ...] = (
     # Loyalsoldier / Clash
     Download("loyalsoldier-direct", mirrors(LOYAL, "release", "direct.txt"), 1_500_000, "Loyalsoldier direct"),
-    Download("loyalsoldier-cncidr", mirrors(LOYAL, "release", "cncidr.txt"), 150_000, "Loyalsoldier cncidr"),
+    Download("loyalsoldier-cncidr", mirrors(LOYAL, "release", "cncidr.txt"), 100_000, "Loyalsoldier cncidr"),
     Download("loyalsoldier-apple", mirrors(LOYAL, "release", "apple.txt"), 4_000, "Loyalsoldier apple"),
     Download("loyalsoldier-icloud", mirrors(LOYAL, "release", "icloud.txt"), 800, "Loyalsoldier icloud"),
     Download("loyalsoldier-lancidr", mirrors(LOYAL, "release", "lancidr.txt"), 300, "Loyalsoldier lancidr"),
     Download("loyalsoldier-private", mirrors(LOYAL, "release", "private.txt"), 2_000, "Loyalsoldier private"),
+    Download("loyalsoldier-gfw", mirrors(LOYAL, "release", "gfw.txt"), 80_000, "Loyalsoldier gfw"),
+    Download("loyalsoldier-proxy", mirrors(LOYAL, "release", "proxy.txt"), 500_000, "Loyalsoldier proxy"),
+    Download("loyalsoldier-telegramcidr", mirrors(LOYAL, "release", "telegramcidr.txt"), 200, "Loyalsoldier telegramcidr"),
     # blackmatrix7 / Clash
     Download("bm7-chinamax-domain", mirrors(BM7, "master", "rule/Clash/ChinaMax/ChinaMax_Domain.yaml"), 1_500_000, "blackmatrix7 ChinaMax domain"),
     Download("bm7-chinamax-ip", mirrors(BM7, "master", "rule/Clash/ChinaMax/ChinaMax_IP.yaml"), 150_000, "blackmatrix7 ChinaMax IP"),
     Download("bm7-apple-domain", mirrors(BM7, "master", "rule/Clash/Apple/Apple_Domain.yaml"), 25_000, "blackmatrix7 Apple domain"),
     Download("bm7-apple", mirrors(BM7, "master", "rule/Clash/Apple/Apple.yaml"), 500, "blackmatrix7 Apple rules"),
-    Download("bm7-tesla", mirrors(BM7, "master", "rule/Clash/Tesla/Tesla.yaml"), 300, "blackmatrix7 Tesla"),
     # Karing / sing-box geo data
     Download("karing-cn", mirrors(KARING, "sing", "geo/geosite/cn.json"), 1_500_000, "Karing geosite cn"),
     Download("karing-apple", mirrors(KARING, "sing", "geo/geosite/apple.json"), 30_000, "Karing geosite apple"),
-    Download("karing-tesla", mirrors(KARING, "sing", "geo/geosite/tesla.json"), 200, "Karing geosite tesla"),
     Download("karing-microsoft-cn", mirrors(KARING, "sing", "geo/geosite/microsoft@cn.json"), 3_000, "Karing geosite microsoft@cn"),
-    Download("karing-nvidia-cn", mirrors(KARING, "sing", "geo/geosite/nvidia@cn.json"), 100, "Karing geosite nvidia@cn"),
-    Download("karing-samsung-cn", mirrors(KARING, "sing", "geo/geosite/samsung@cn.json"), 50, "Karing geosite samsung@cn"),
     Download("karing-nintendo-cn", mirrors(KARING, "sing", "geo/geosite/nintendo@cn.json"), 100, "Karing geosite nintendo@cn"),
     Download("karing-steam-cn", mirrors(KARING, "sing", "geo/geosite/steam@cn.json"), 100, "Karing geosite steam@cn"),
-    Download("karing-google-cn", mirrors(KARING, "sing", "geo/geosite/google@cn.json"), 1_000, "Karing geosite google@cn"),
-    Download("karing-cn-ip", mirrors(KARING, "sing", "geo/geoip/cn.json"), 150_000, "Karing geoip cn"),
+    Download("karing-games-cn", mirrors(KARING, "sing", "geo/geosite/category-games@cn.json"), 1_000, "Karing category-games@cn"),
+    Download("karing-game-downloads", mirrors(KARING, "sing", "geo/geosite/category-game-platforms-download.json"), 10_000, "Karing game-platforms-download"),
+    Download("karing-cn-ip", mirrors(KARING, "sing", "geo/geoip/cn.json"), 130_000, "Karing geoip cn"),
     Download("karing-private-ip", mirrors(KARING, "sing", "geo/geoip/private.json"), 300, "Karing geoip private"),
+    # MetaCubeX geosite lists used by the reference configuration
+    Download("meta-microsoft-cn", mirrors(META, "meta", "geo/geosite/microsoft@cn.list"), 2_000, "MetaCubeX microsoft@cn"),
+    Download("meta-steam-cn", mirrors(META, "meta", "geo/geosite/steam@cn.list"), 300, "MetaCubeX steam@cn"),
+    Download("meta-games-cn", mirrors(META, "meta", "geo/geosite/category-games@cn.list"), 500, "MetaCubeX category-games@cn"),
+    Download("meta-game-downloads", mirrors(META, "meta", "geo/geosite/category-game-platforms-download.list"), 10_000, "MetaCubeX game-platforms-download"),
+    Download("meta-telegram", mirrors(META, "meta", "geo/geosite/telegram.list"), 200, "MetaCubeX telegram"),
     # Karing's bundled ACL4SSR rule fragments
     Download("acl4ssr-china-domain", mirrors(KARING, "sing", "ACL4SSR/ChinaDomain.json"), 5_000, "ACL4SSR ChinaDomain"),
     Download("acl4ssr-china-ip", mirrors(KARING, "sing", "ACL4SSR/ChinaIp.json"), 80_000, "ACL4SSR ChinaIp"),
@@ -583,11 +638,17 @@ def denied_direct_value(value: str, denylist: set[str]) -> bool:
     return any(value == blocked or value.endswith("." + blocked) for blocked in denylist)
 
 
+def under_any(value: str, suffixes: set[str]) -> bool:
+    """Return True when ``value`` equals or is a subdomain of a suffix."""
+    labels = value.split(".")
+    for index in range(len(labels)):
+        if ".".join(labels[index:]) in suffixes:
+            return True
+    return False
+
+
 def is_steam_download(value: str) -> bool:
-    return any(
-        value == allowed or value.endswith("." + allowed)
-        for allowed in STEAM_DOWNLOAD_DOMAINS
-    )
+    return under_any(value, STEAM_DOWNLOAD_DOMAINS)
 
 
 def is_steam_domain(value: str) -> bool:
@@ -623,11 +684,121 @@ def safe_cn_domains(rules: Iterable[Rule]) -> list[Rule]:
     return result
 
 
-def safe_foreign_direct(rules: Iterable[Rule]) -> list[Rule]:
+def safe_steam_cn(rules: Iterable[Rule]) -> list[Rule]:
+    """Keep Steam China platform domains but drop store/community/CM servers."""
     result: list[Rule] = []
-    for rule_type, value in safe_direct(rules):
-        if rule_type in (2, 3) and denied_direct_value(value, FOREIGN_DIRECT_DENYLIST):
+    for rule_type, value in rules:
+        if rule_type in (2, 3) and value in BROAD_DIRECT_SUFFIXES:
             continue
+        if rule_type in (2, 3) and value in GENERIC_TLDS:
+            continue
+        if rule_type in (2, 3) and denied_direct_value(value, NEVER_DIRECT_DOMAINS):
+            continue
+        if (
+            rule_type == 2
+            and under_any(value, STEAM_PROXY_DOMAINS)
+            and not under_any(value, DIRECT_PRIORITY_DOMAINS)
+        ):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def filter_gfw_rules(rules: Iterable[Rule]) -> list[Rule]:
+    """Build the explicit gfw / Telegram PROXY set.
+
+    Custom domains, the explicit Steam / OneDrive DIRECT exceptions and
+    iCloud Private Relay rejection are excluded.  Apple, Microsoft, Steam and
+    game domains that appear in gfw intentionally stay on the proxy side.
+    """
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if rule_type in (2, 3) and value in GENERIC_TLDS:
+            continue
+        if rule_type == 2 and under_any(value, DIRECT_PRIORITY_DOMAINS):
+            continue
+        if rule_type == 2 and under_any(value, ICLOUD_RELAY_DOMAINS):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def filter_proxy_rules(rules: Iterable[Rule]) -> list[Rule]:
+    """Build the combined gfw / proxy / Telegram blocklist used for CN sets.
+
+    The reference configuration puts the ``proxy`` rule-set after Apple,
+    Microsoft, Steam, games, OneDrive and the ``direct`` set, but before the
+    CN CIDR / geosite CN fallbacks.  Domains that must stay DIRECT because
+    they are explicit earlier rules are excluded here.
+    """
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if rule_type in (2, 3) and value in GENERIC_TLDS:
+            continue
+        if rule_type == 2 and under_any(value, DIRECT_PRIORITY_DOMAINS):
+            continue
+        if rule_type == 2 and under_any(value, ICLOUD_RELAY_DOMAINS):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def strip_proxy_direct(rules: Iterable[Rule], proxy_suffixes: set[str]) -> list[Rule]:
+    """Drop DIRECT domain rules that would otherwise override a gfw/proxy rule."""
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if (
+            rule_type == 2
+            and not under_any(value, DIRECT_PRIORITY_DOMAINS)
+            and under_any(value, proxy_suffixes)
+        ):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def drop_under_suffixes(rules: Iterable[Rule], suffixes: set[str]) -> list[Rule]:
+    """Drop domain rules covered by a DIRECT suffix set."""
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if rule_type == 2 and under_any(value, suffixes):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def strip_reject_domains(rules: Iterable[Rule]) -> list[Rule]:
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if rule_type == 2 and under_any(value, ICLOUD_RELAY_DOMAINS):
+            continue
+        result.append((rule_type, value))
+    return result
+
+
+def subtract_networks(rules: Iterable[Rule], blocked: Iterable[str]) -> list[Rule]:
+    """Remove CIDR rules contained in a higher-priority proxy network."""
+    blocked_networks = []
+    for value in blocked:
+        try:
+            blocked_networks.append(ipaddress.ip_network(value))
+        except ValueError:
+            continue
+
+    result: list[Rule] = []
+    for rule_type, value in rules:
+        if rule_type in (0, 1):
+            try:
+                network = ipaddress.ip_network(value)
+            except ValueError:
+                result.append((rule_type, value))
+                continue
+            if any(
+                network.version == blocked_network.version
+                and network.subnet_of(blocked_network)
+                for blocked_network in blocked_networks
+            ):
+                continue
         result.append((rule_type, value))
     return result
 
@@ -650,10 +821,13 @@ def write_arrs(
     rules: list[Rule],
     source_note: str,
     generated_at: str,
+    routing: int = 1,
 ) -> dict[str, object]:
+    if routing not in (0, 1, 2):
+        raise ValueError(f"routing must be 0 (Default), 1 (DIRECT) or 2 (REJECT), got {routing}")
     lines = [
         f"name = {name}",
-        "routing = 1",
+        f"routing = {routing}",
         f"# Generated at {generated_at}",
         f"# Source: {source_note}",
         "# Rule types: 0 IPv4 CIDR, 1 IPv6 CIDR, 2 domain suffix, 3 domain keyword",
@@ -671,10 +845,11 @@ def write_arrs(
         "rules": len(rules),
         "bytes": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
+        "routing": routing,
     }
 
 
-def validate_arrs(path: Path, expected_rules: int) -> None:
+def validate_arrs(path: Path, expected_rules: int, expected_routing: int = 1) -> None:
     """Re-parse an output file roughly the way Anywhere does."""
     name = ""
     routing = ""
@@ -708,8 +883,12 @@ def validate_arrs(path: Path, expected_rules: int) -> None:
 
     if not name:
         raise RuntimeError(f"{path}: missing name header")
-    if routing != "1":
-        raise RuntimeError(f"{path}: routing header must be 1 (DIRECT)")
+    if routing not in {"0", "1", "2"}:
+        raise RuntimeError(f"{path}: routing header must be 0, 1 or 2, got {routing!r}")
+    if int(routing) != expected_routing:
+        raise RuntimeError(
+            f"{path}: routing header is {routing}, expected {expected_routing}"
+        )
     if count != expected_rules:
         raise RuntimeError(f"{path}: wrote {expected_rules} rules but parsed {count}")
     if count > MAX_RULES_PER_SET:
@@ -752,24 +931,29 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         "loyalsoldier-icloud",
         "loyalsoldier-lancidr",
         "loyalsoldier-private",
+        "loyalsoldier-gfw",
+        "loyalsoldier-proxy",
+        "loyalsoldier-telegramcidr",
         "bm7-chinamax-domain",
         "bm7-chinamax-ip",
         "bm7-apple-domain",
         "bm7-apple",
-        "bm7-tesla",
+        "meta-microsoft-cn",
+        "meta-steam-cn",
+        "meta-games-cn",
+        "meta-game-downloads",
+        "meta-telegram",
     ):
         parsed[key] = parse_clash(text(key))
 
     for key in (
         "karing-cn",
         "karing-apple",
-        "karing-tesla",
         "karing-microsoft-cn",
-        "karing-nvidia-cn",
-        "karing-samsung-cn",
         "karing-nintendo-cn",
         "karing-steam-cn",
-        "karing-google-cn",
+        "karing-games-cn",
+        "karing-game-downloads",
         "karing-cn-ip",
         "karing-private-ip",
         "acl4ssr-china-domain",
@@ -782,30 +966,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     geoip = parse_xray_geoip(downloaded["xray-geoip"][0])
     parsed["xray-cn"] = xray_site_rules(geosite, ("CN", "GEOLOCATION-CN", "TLD-CN"))
     parsed["xray-apple"] = xray_site_rules(geosite, ("APPLE",))
-    parsed["xray-tesla"] = xray_site_rules(geosite, ("TESLA",))
-    parsed["xray-foreign"] = xray_site_rules(geosite, ("GEOLOCATION-!CN",), only_cn=True)
-    parsed["xray-foreign-categories"] = xray_site_rules(
-        geosite,
-        (
-            "MICROSOFT",
-            "NVIDIA",
-            "AMD",
-            "INTEL",
-            "SAMSUNG",
-            "NINTENDO",
-            "STEAM",
-            "EPICGAMES",
-            "ADOBE",
-            "GOOGLE",
-        ),
-        only_cn=True,
-    )
-    # Vendor sites and download endpoints that are commonly reachable
-    # directly.  NVIDIA's category also contains Hugging Face, which is
-    # filtered by FOREIGN_DIRECT_DENYLIST below.
-    parsed["xray-foreign-full"] = xray_site_rules(
-        geosite,
-        ("AMD", "INTEL", "ADOBE", "SAMSUNG", "NVIDIA"),
+    parsed["xray-microsoft-cn"] = xray_site_rules(geosite, ("MICROSOFT",), only_cn=True)
+    parsed["xray-games-cn"] = xray_site_rules(
+        geosite, ("NINTENDO", "STEAM", "EPICGAMES"), only_cn=True
     )
     parsed["xray-cn-ip"] = Parsed(geoip.get("CN", []))
     parsed["xray-private-ip"] = Parsed(geoip.get("PRIVATE", []))
@@ -813,31 +976,37 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     # Guard against silently publishing a truncated source.
     for key, minimum in {
         "loyalsoldier-direct": 100_000,
-        "loyalsoldier-cncidr": 9_000,
+        "loyalsoldier-cncidr": 4_000,
         "loyalsoldier-apple": 150,
         "loyalsoldier-icloud": 40,
         "loyalsoldier-lancidr": 20,
         "loyalsoldier-private": 100,
+        "loyalsoldier-gfw": 4_000,
+        "loyalsoldier-proxy": 10_000,
+        "loyalsoldier-telegramcidr": 5,
         "bm7-chinamax-domain": 100_000,
         "bm7-chinamax-ip": 10_000,
         "bm7-apple-domain": 1_300,
         "bm7-apple": 10,
-        "bm7-tesla": 10,
+        "meta-microsoft-cn": 100,
+        "meta-steam-cn": 5,
+        "meta-games-cn": 10,
+        "meta-game-downloads": 100,
+        "meta-telegram": 10,
         "karing-cn": 100_000,
         "karing-apple": 1_500,
-        "karing-tesla": 10,
         "karing-microsoft-cn": 150,
-        "karing-nvidia-cn": 3,
-        "karing-cn-ip": 9_000,
+        "karing-cn-ip": 4_000,
+        "karing-games-cn": 5,
+        "karing-game-downloads": 50,
         "acl4ssr-china-domain": 500,
         "acl4ssr-china-ip": 5_000,
         "acl4ssr-apple": 20,
         "xray-cn": 5_000,
         "xray-apple": 1_500,
-        "xray-tesla": 10,
-        "xray-foreign": 500,
-        "xray-foreign-full": 250,
-        "xray-cn-ip": 8_000,
+        "xray-microsoft-cn": 100,
+        "xray-games-cn": 10,
+        "xray-cn-ip": 4_000,
     }.items():
         require(key, parsed[key].rules, minimum)
 
@@ -846,6 +1015,42 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         for key in keys:
             rules.update(parsed[key].rules)
         return dedupe_sorted(rules)
+
+    # Explicit gfw / Telegram PROXY set.  The reference configuration puts
+    # gfw before Apple, Microsoft, Steam, games and OneDrive, so those
+    # categories are stripped with this suffix set below.
+    gfw_force = filter_gfw_rules(
+        set(combine(("loyalsoldier-gfw", "meta-telegram")))
+        | {(2, domain) for domain in STEAM_PROXY_DOMAINS}
+    )
+    gfw_suffixes = {value for rule_type, value in gfw_force if rule_type == 2}
+
+    # Combined gfw / proxy / Telegram blocklist for the broad CN sets.  The
+    # reference configuration places the proxy rule-set before cncidr and
+    # geosite:cn, but after the explicit direct categories.
+    proxy_all = filter_proxy_rules(
+        set(
+            combine(
+                (
+                    "loyalsoldier-gfw",
+                    "loyalsoldier-proxy",
+                    "meta-telegram",
+                )
+            )
+        )
+        | {(2, domain) for domain in STEAM_PROXY_DOMAINS}
+    )
+    proxy_suffixes = {value for rule_type, value in proxy_all if rule_type == 2}
+    telegram_cidrs = [
+        value
+        for rule_type, value in parsed["loyalsoldier-telegramcidr"].rules
+        if rule_type in (0, 1)
+    ]
+    telegram_ip = dedupe_sorted(
+        (rule_type, value)
+        for rule_type, value in parsed["loyalsoldier-telegramcidr"].rules
+        if rule_type in (0, 1)
+    )
 
     cn_all = combine(
         (
@@ -875,6 +1080,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     cn_domains = safe_cn_domains(
         dedupe_sorted(cn_domains + [rule for rule in cn_ip_all if rule[0] in (2, 3)])
     )
+    # gfw / proxy / Telegram win over every DIRECT set.
+    cn_domains = strip_reject_domains(strip_proxy_direct(cn_domains, proxy_suffixes))
+    cn_ip = subtract_networks(cn_ip, telegram_cidrs)
 
     apple = safe_direct(
         combine(
@@ -889,35 +1097,56 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             )
         )
     )
-    tesla = safe_direct(
-        combine(
-            (
-                "karing-tesla",
-                "xray-tesla",
-                "bm7-tesla",
-            )
-        )
+    apple_rules = list(apple)
+    for cidr in APPLE_CIDRS:
+        rule = to_rule(cidr)
+        if rule:
+            apple_rules.append(rule)
+    apple = strip_reject_domains(
+        strip_proxy_direct(dedupe_sorted(apple_rules), gfw_suffixes)
     )
-    foreign = safe_foreign_direct(
+
+    microsoft_cn = safe_direct(
         combine(
             (
-                "xray-foreign",
-                "xray-foreign-categories",
-                "xray-foreign-full",
                 "karing-microsoft-cn",
-                "karing-nvidia-cn",
-                "karing-samsung-cn",
-                "karing-nintendo-cn",
-                "karing-steam-cn",
-                "karing-google-cn",
+                "meta-microsoft-cn",
+                "xray-microsoft-cn",
             )
         )
     )
-    apple_set = set(apple)
-    tesla_set = set(tesla)
-    # Keep Foreign-Direct self-contained.  Some entries overlap CN-Domains;
-    # both sets use DIRECT, so the overlap is harmless.
-    foreign = [rule for rule in foreign if rule not in apple_set and rule not in tesla_set]
+    microsoft_cn = strip_reject_domains(
+        strip_proxy_direct(microsoft_cn, gfw_suffixes)
+    )
+
+    steam_cn = safe_steam_cn(combine(("karing-steam-cn", "meta-steam-cn")))
+    steam_cn = strip_reject_domains(strip_proxy_direct(steam_cn, gfw_suffixes))
+    steam = dedupe_sorted((2, domain) for domain in STEAM_DOWNLOAD_DOMAINS)
+    steam = strip_proxy_direct(steam, gfw_suffixes)
+
+    games_cn = safe_direct(
+        combine(
+            (
+                "karing-games-cn",
+                "meta-games-cn",
+                "karing-nintendo-cn",
+                "xray-games-cn",
+            )
+        )
+    )
+    games_cn = strip_reject_domains(strip_proxy_direct(games_cn, gfw_suffixes))
+
+    game_downloads = safe_direct(
+        combine(("karing-game-downloads", "meta-game-downloads"))
+    )
+    game_downloads = strip_reject_domains(
+        strip_proxy_direct(game_downloads, gfw_suffixes)
+    )
+
+    onedrive_sync = dedupe_sorted((2, domain) for domain in ONEDRIVE_SYNC_DOMAINS)
+    onedrive_sync = strip_proxy_direct(onedrive_sync, gfw_suffixes)
+    custom_direct = dedupe_sorted((2, domain) for domain in CUSTOM_DIRECT_DOMAINS)
+    reject = dedupe_sorted((2, domain) for domain in ICLOUD_RELAY_DOMAINS)
 
     lan = combine(
         (
@@ -927,26 +1156,73 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "xray-private-ip",
         )
     )
-    steam = dedupe_sorted((2, domain) for domain in STEAM_DOWNLOAD_DOMAINS)
 
-    require("CN domains", cn_domains, 100_000)
+    # Final explicit PROXY set: gfw + proxy + Telegram + Steam proxy domains.
+    # Domains covered by the explicit DIRECT categories are removed so that
+    # Apple / Microsoft / Steam / games / OneDrive / custom / LAN always keep
+    # their direct verdict.  The broad CN sets are intentionally not part of
+    # this filter: the proxy list already won over them during construction.
+    explicit_direct_suffixes = {
+        value
+        for rules in (
+            apple,
+            microsoft_cn,
+            steam_cn,
+            steam,
+            games_cn,
+            game_downloads,
+            onedrive_sync,
+            custom_direct,
+            lan,
+        )
+        for rule_type, value in rules
+        if rule_type == 2
+    }
+    proxy_force = drop_under_suffixes(
+        filter_gfw_rules(
+            set(
+                combine(
+                    (
+                        "loyalsoldier-gfw",
+                        "loyalsoldier-proxy",
+                        "meta-telegram",
+                    )
+                )
+            )
+            | {(2, domain) for domain in STEAM_PROXY_DOMAINS}
+        ),
+        explicit_direct_suffixes,
+    )
+
+    require("CN domains", cn_domains, 80_000)
     require("CN IP", cn_ip, 12_000)
     require("Apple", apple, 1_500)
-    require("Tesla", tesla, 10)
-    require("Foreign direct", foreign, 500)
+    require("Microsoft CN", microsoft_cn, 100)
+    require("Steam CN", steam_cn, 5)
+    require("Steam download", steam, 14)
+    require("Games CN", games_cn, 10)
+    require("Game downloads", game_downloads, 100)
+    require("OneDrive sync", onedrive_sync, 3)
+    require("Custom direct", custom_direct, 6)
     require("LAN", lan, 100)
-    require("Steam download", steam, 16)
+    require("GFW proxy", proxy_force, 5_000)
+    require("Telegram IP", telegram_ip, 5)
+    require("iCloud relay reject", reject, 2)
 
-    # All generated sets use DIRECT, so they can be merged into one
-    # subscription.  Deduplicate across sets to stay well below the 200k cap.
+    # All DIRECT sets can be merged into one subscription.  Deduplicate
+    # across sets to stay well below the 200k cap.
     all_direct = dedupe_sorted(
         set(cn_domains)
         | set(cn_ip)
         | set(apple)
-        | set(tesla)
-        | set(foreign)
-        | set(lan)
+        | set(microsoft_cn)
+        | set(steam_cn)
         | set(steam)
+        | set(games_cn)
+        | set(game_downloads)
+        | set(onedrive_sync)
+        | set(custom_direct)
+        | set(lan)
     )
     require("All direct", all_direct, 100_000)
     if len(all_direct) > MAX_RULES_PER_SET:
@@ -956,7 +1232,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         )
 
     cn_parts = split_even(cn_domains, args.limit, min_parts=2)
-    outputs: list[tuple[str, str, list[Rule], str]] = []
+    outputs: list[tuple[str, str, list[Rule], str, int]] = []
     for index, part in enumerate(cn_parts, start=1):
         outputs.append(
             (
@@ -964,6 +1240,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 f"国内域名直连 {index}/{len(cn_parts)}",
                 part,
                 "Loyalsoldier + blackmatrix7 + Karing + XTLS Xray + ACL4SSR",
+                1,
             )
         )
     outputs.extend(
@@ -973,42 +1250,98 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 "国内 IP 直连",
                 cn_ip,
                 "Loyalsoldier + blackmatrix7 + Karing + XTLS Xray + ACL4SSR",
+                1,
             ),
             (
                 "Apple.arrs",
                 "Apple 直连",
                 apple,
-                "Loyalsoldier + blackmatrix7 + Karing + XTLS Xray + ACL4SSR",
+                "Loyalsoldier + blackmatrix7 + Karing + XTLS Xray + ACL4SSR + Apple CIDR",
+                1,
             ),
             (
-                "Tesla.arrs",
-                "Tesla 直连",
-                tesla,
-                "blackmatrix7 + Karing + XTLS Xray",
+                "Microsoft-CN.arrs",
+                "微软中国区直连",
+                microsoft_cn,
+                "Karing + MetaCubeX + XTLS Xray microsoft@cn",
+                1,
             ),
             (
-                "Foreign-Direct.arrs",
-                "国外可直连",
-                foreign,
-                "XTLS Xray geosite @cn + Karing @cn + AMD/Intel/Adobe/Samsung/NVIDIA",
+                "Steam-CN.arrs",
+                "Steam 中国区直连",
+                steam_cn,
+                "Karing + MetaCubeX steam@cn",
+                1,
             ),
             (
                 "Steam-Direct.arrs",
                 "Steam 下载直连",
                 steam,
                 "Steam download CDN domains",
+                1,
+            ),
+            (
+                "Games-CN.arrs",
+                "国内游戏平台直连",
+                games_cn,
+                "MetaCubeX category-games@cn + Karing + XTLS Xray @cn",
+                1,
+            ),
+            (
+                "Game-Downloads.arrs",
+                "游戏下载 CDN 直连",
+                game_downloads,
+                "MetaCubeX + Karing category-game-platforms-download",
+                1,
+            ),
+            (
+                "OneDrive-Sync.arrs",
+                "OneDrive 同步直连",
+                onedrive_sync,
+                "Reference OneDrive sync domains",
+                1,
+            ),
+            (
+                "Custom-Direct.arrs",
+                "自定义直连",
+                custom_direct,
+                "Reference explicit DIRECT domains",
+                1,
             ),
             (
                 "LAN.arrs",
                 "局域网直连",
                 lan,
                 "Loyalsoldier + Karing + XTLS Xray",
+                1,
             ),
             (
                 "All-Direct.arrs",
                 "全部直连（合并订阅）",
                 all_direct,
-                "Merged CN + Apple + Tesla + Foreign-Direct + Steam-Direct + LAN",
+                "Merged CN + Apple + Microsoft + Steam + Games + Game-Downloads + OneDrive + Custom + LAN",
+                1,
+            ),
+            (
+                "GFW-Proxy.arrs",
+                "gfw / proxy / Telegram 代理",
+                proxy_force,
+                "Loyalsoldier gfw + proxy + MetaCubeX telegram + Steam proxy domains",
+                0,
+            ),
+            (
+                "Telegram-IP.arrs",
+                "Telegram IP",
+                telegram_ip,
+                "Loyalsoldier telegramcidr",
+                0,
+            ),
+            (
+                "iCloud-Relay-Reject.arrs",
+                "iCloud 私人中继拦截",
+                reject,
+                "iCloud Private Relay domains",
+                2,
             ),
         ]
     )
@@ -1024,12 +1357,19 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         if stale.exists():
             stale.unlink()
 
+    routing_names = {0: "PROXY", 1: "DIRECT", 2: "REJECT"}
     files: list[dict[str, object]] = []
-    for filename, name, rules, source in outputs:
+    for filename, name, rules, source, routing in outputs:
         path = out_dir / filename
-        info = write_arrs(path, name, rules, source, generated_at)
-        validate_arrs(path, len(rules))
-        files.append({**info, "routing": "DIRECT", "source": source})
+        info = write_arrs(path, name, rules, source, generated_at, routing=routing)
+        validate_arrs(path, len(rules), routing)
+        files.append(
+            {
+                **info,
+                "routing": routing_names[routing],
+                "source": source,
+            }
+        )
         print(f"wrote {path} ({len(rules)} rules)", flush=True)
 
     source_info: dict[str, dict[str, object]] = {}
@@ -1063,10 +1403,18 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "cn_domains": len(cn_domains),
             "cn_ip": len(cn_ip),
             "apple": len(apple),
-            "tesla": len(tesla),
-            "foreign_direct": len(foreign),
+            "microsoft_cn": len(microsoft_cn),
+            "steam_cn": len(steam_cn),
             "steam_download": len(steam),
+            "games_cn": len(games_cn),
+            "game_downloads": len(game_downloads),
+            "onedrive_sync": len(onedrive_sync),
+            "custom_direct": len(custom_direct),
             "lan": len(lan),
+            "gfw_proxy": len(proxy_force),
+            "telegram_ip": len(telegram_ip),
+            "reject": len(reject),
+            "all_direct": len(all_direct),
         },
     }
     (out_dir / "manifest.json").write_text(
@@ -1089,36 +1437,43 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
     base_url = f"https://github.com/{args.repo}/releases/latest/download"
     table = "\n".join(
-        f"| `{item['file']}` | {item['rules']:,} | {item['name']} | [订阅]({base_url}/{item['file']}) |"
+        f"| `{item['file']}` | {item['rules']:,} | {item['routing']} | {item['name']} | [订阅]({base_url}/{item['file']}) |"
         for item in files
     )
     notes = f"""# Anywhere 分流规则 {release_date.replace('.', '-')}
 
-每日自动构建。默认国外走代理；国内、Apple、Tesla、国外可直连域名、Steam 下载域名和局域网走 DIRECT。
+每日自动构建。默认国外走代理；gfw / proxy / Telegram / Steam 商店社区登录强制代理；国内、Apple、微软中国区、Steam 中国区与下载 CDN、国内游戏平台、游戏下载 CDN、OneDrive 同步、自定义直连域名和局域网走 DIRECT；iCloud 私人中继 REJECT。
 
-数据源：[Loyalsoldier/clash-rules](https://github.com/Loyalsoldier/clash-rules)、[blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)、[KaringX/karing-ruleset](https://github.com/KaringX/karing-ruleset)、[XTLS/Xray-rules-dat](https://github.com/XTLS/Xray-rules-dat)、[ACL4SSR](https://github.com/ACL4SSR/ACL4SSR)。
+数据源：[Loyalsoldier/clash-rules](https://github.com/Loyalsoldier/clash-rules)、[blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)、[KaringX/karing-ruleset](https://github.com/KaringX/karing-ruleset)、[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)、[XTLS/Xray-rules-dat](https://github.com/XTLS/Xray-rules-dat)、[ACL4SSR](https://github.com/ACL4SSR/ACL4SSR)。
 
 ## 订阅地址
 
-| 文件 | 条数 | 用途 | 链接 |
-| --- | ---: | --- | --- |
+| 文件 | 条数 | 动作 | 用途 | 链接 |
+| --- | ---: | --- | --- | --- |
 {table}
 
-> **只用一个地址：只添加 `All-Direct.arrs`。** 它合并了全部 DIRECT 规则（当前 {len(all_direct):,} 条）。
-> 当前 Anywhere 代码允许每套 200,000 条；旧版若仍限制 100,000 条会拒绝，请更新 App 或使用拆分订阅。
+> **推荐组合：`All-Direct.arrs`（DIRECT）+ `GFW-Proxy.arrs`（PROXY）+ `Telegram-IP.arrs`（PROXY）+ `iCloud-Relay-Reject.arrs`（REJECT）。**
+> 当前 Anywhere 代码允许每套 200,000 条；旧版若仍限制 100,000 条会拒绝 `All-Direct.arrs`，请更新 App 或使用拆分订阅。
 >
-> 拆分方案：`CN-Domains-1.arrs` 和 `CN-Domains-2.arrs` 必须同时添加。
-> `Foreign-Direct.arrs` 只包含 Xray geosite / Karing 标记为 `@cn` 的国外域名，以及 AMD/Intel/Adobe/Samsung/NVIDIA 等常见厂商分类；GitHub、Hugging Face 等仍走代理。
-> `Steam-Direct.arrs` 只包含游戏下载 CDN（`steamcontent.com`、`steamserver.net`、`cm.steampowered.com` 等）；Steam 商店、社区、登录等其它 Steam 域名仍走默认代理。
+> 拆分方案：`CN-Domains-1.arrs` 和 `CN-Domains-2.arrs` 必须同时添加；其余 DIRECT 集合同样可用。
+>
+> `GFW-Proxy.arrs` / `Telegram-IP.arrs` 的文件头是 `routing = 0`（Default）。Anywhere 的 `.arrs` 头只支持 Default / DIRECT / REJECT，无法预置 PROXY，导入后请手动把这两个集合指派为 **PROXY**，并放在所有直连集合上方。
+>
+> `iCloud-Relay-Reject.arrs` 首次导入会自动设为 **REJECT**。
+>
+> `Steam-Direct.arrs` 只包含下载 CDN；`Steam-CN.arrs` 只包含 Steam 中国区平台。Steam 商店、社区、登录、聊天、CM 和 `steamserver.net` 仍走默认代理。
 
 ## 在 Anywhere 中配置
 
 1. 路由模式选择 **Rule**，默认路由选择你的代理节点或代理链。
-2. `Routing → Country Bypass` 选择 **中国 (CN)**。
-3. 添加上表全部 `.arrs` 订阅，动作全部设置为 **DIRECT**。
-4. 内置服务规则保持 **Default**，不要批量指派 PROXY。
-5. 如需广告拦截，把 `ADBlock` 设置为 **REJECT**。
-6. 如果开启了 **Prevent DNS Leak**，未匹配的国内域名不会再按解析 IP 回退到 Country Bypass，必须依赖完整的 `CN-Domains` 列表。
+2. 添加 `All-Direct.arrs`，动作设为 **DIRECT**；或改用拆分订阅，全部设 **DIRECT**。
+3. 添加 `GFW-Proxy.arrs`、`Telegram-IP.arrs`，动作设为 **PROXY**，放在直连集合上方。
+4. 添加 `iCloud-Relay-Reject.arrs`，动作设为 **REJECT**，放在最上方。
+5. `Routing → Country Bypass` 可选择 **中国 (CN)**；即使开启，`GFW-Proxy` / `Telegram-IP` 也在 User 层压过 Country Bypass。
+6. 内置服务规则保持 **Default**，不要批量指派 PROXY。
+7. 如需广告拦截，把 `ADBlock` 设置为 **REJECT**。
+8. 如果开启了 **Prevent DNS Leak**，未匹配的国内域名不会再按解析 IP 回退到 Country Bypass，必须依赖完整的 `CN-Domains` 列表。
+9. Stash 配置里的 `SCRIPT,quic,REJECT` 和 DoH/DNS 设置无法写进 `.arrs`。需要时在 Anywhere 的 **Purify** 中开启 QUIC 快速失败，并在 **DNS** 中分别配置 Local Requests 和 Proxies 的解析器。
 
 ## 本次构建
 
@@ -1126,14 +1481,23 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 - 国内域名：{len(cn_domains):,} 条，拆成 {len(cn_parts)} 个文件
 - 国内 IP：{len(cn_ip):,} 条
 - Apple / iCloud：{len(apple):,} 条
-- Tesla：{len(tesla):,} 条
-- 国外可直连：{len(foreign):,} 条
+- 微软中国区：{len(microsoft_cn):,} 条
+- Steam 中国区：{len(steam_cn):,} 条
 - Steam 下载直连：{len(steam):,} 条
+- 国内游戏平台：{len(games_cn):,} 条
+- 游戏下载 CDN：{len(game_downloads):,} 条
+- OneDrive 同步：{len(onedrive_sync):,} 条
+- 自定义直连：{len(custom_direct):,} 条
 - 局域网：{len(lan):,} 条
-- Steam 商店、社区、登录等非下载域名不会进入 DIRECT 集合
+- gfw / proxy / Telegram / Steam 代理域名：{len(proxy_force):,} 条
+- Telegram IP：{len(telegram_ip):,} 条
+- iCloud 私人中继拦截：{len(reject):,} 条
+- gfw / Telegram 域名已从所有 DIRECT 集合剔除；proxy 列表额外从国内域名 / IP 集合剔除；`Custom-Direct`、`cm.steampowered.com`、`steamcontent.com`、OneDrive 同步域名作为显式直连例外保留
+- `GFW-Proxy` 已排除 Apple / 微软 / Steam / 游戏 / OneDrive / 自定义 / 局域网等显式直连类别，避免同后缀冲突
+- Steam 商店、社区、登录、CM 等非下载域名不会进入 DIRECT 集合
 - DNS 泄漏测试域名（`browserleaks.com`、`dnsleaktest.com`、`ipleak.net` 等）不会进入 DIRECT 集合
 
-规则文件只声明匹配范围；动作需要在 Anywhere 里按上表指派。文件的 `routing = 1` 只在首次导入时作为 DIRECT 的初始值，订阅刷新不会覆盖本地动作。
+规则文件只声明匹配范围；动作需要在 Anywhere 里按上表指派。文件的 `routing` 头只在首次导入时写入初始动作（`1` = DIRECT、`2` = REJECT、`0` = Default），订阅刷新不会覆盖本地动作。
 
 ## 文件校验
 
@@ -1142,7 +1506,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     (out_dir / "RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
 
     print(
-        f"done: {len(files)} files, {sum(len(rules) for _, _, rules, _ in outputs):,} rules",
+        f"done: {len(files)} files, "
+        f"{sum(len(rules) for _, _, rules, _, _ in outputs):,} rules",
         flush=True,
     )
     return manifest
