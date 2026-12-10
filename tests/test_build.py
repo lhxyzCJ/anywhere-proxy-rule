@@ -123,18 +123,6 @@ class RuleTests(unittest.TestCase):
             [(0, "1.2.3.0/24")],
         )
 
-    def test_collapse_suffixes(self):
-        rules = [
-            (2, "example.com"),
-            (2, "api.example.com"),
-            (2, "other.org"),
-            (0, "1.2.3.0/24"),
-        ]
-        self.assertEqual(
-            build.collapse_suffixes(rules),
-            [(0, "1.2.3.0/24"), (2, "example.com"), (2, "other.org")],
-        )
-
     def test_only_steam_download_domains_are_direct(self):
         rules = [
             (2, "steamcontent.com"),
@@ -306,44 +294,6 @@ class ValidateTests(unittest.TestCase):
                 reject_path, "reject", [(2, "mask.icloud.com")], "unit test", "2026-01-01T00:00:00Z", routing=2
             )
             build.validate_arrs(reject_path, 1, 2)
-
-    def test_write_and_validate_module(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "Policy.amod"
-            sections = [
-                ("Proxy", 0, [(2, "google.com"), (2, "sub.google.com"), (0, "1.2.3.0/24")]),
-                ("Reject", 2, [(2, "mask.icloud.com")]),
-            ]
-            info = build.write_amod(
-                path,
-                "Policy",
-                sections,
-                "unit test",
-                "2026-01-01T00:00:00Z",
-            )
-            build.validate_amod(
-                path,
-                [(name, routing, len(rules)) for name, routing, rules in sections],
-            )
-            self.assertEqual(info["rules"], 4)
-            self.assertEqual(len(info["sets"]), 2)
-            self.assertGreater(info["bytes"], 0)
-
-    def test_module_encoded_size(self):
-        sections = [
-            ("Proxy", 0, [(2, "google.com"), (0, "1.2.3.0/24")]),
-            ("Reject", 2, [(2, "mask.icloud.com")]),
-        ]
-        size = build.module_encoded_size(
-            "Policy",
-            sections,
-            "lhxyzCJ/anywhere-proxy-rule",
-        )
-        self.assertGreater(size, 100)
-        self.assertLess(size, 10_000)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,13 +4,12 @@
 Routing model (mirrors the reference Stash configuration):
 
   * default route -> proxy
-  * GFW-Proxy.arrs, Telegram-IP.arrs -> PROXY
+  * Proxy.arrs -> PROXY (gfw / proxy / Telegram / Steam)
+  * Reject.arrs -> REJECT (iCloud Private Relay)
   * CN-Domains-*.arrs, CN-IP.arrs -> DIRECT
   * Apple.arrs, Microsoft-CN.arrs, Steam-CN.arrs, Steam-Direct.arrs,
     Games-CN.arrs, Game-Downloads.arrs, OneDrive-Sync.arrs,
     Custom-Direct.arrs, LAN.arrs -> DIRECT
-  * iCloud-Relay-Reject.arrs -> REJECT
-  * Policy.amod bundles the PROXY and REJECT sets into one module subscription
 
 gfw / proxy / Telegram domains are removed from every DIRECT set, so the
 default proxy wins even when a domain also appears in a Chinese rule source.
@@ -30,7 +29,6 @@ import re
 import sys
 import time
 import urllib.request
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -44,7 +42,6 @@ USER_AGENT = "anywhere-proxy-rule/2.0 (+https://github.com/lhxyzCJ/anywhere-prox
 # documentation still mentions 100,000).  Individual CN sets are still split
 # conservatively so they also work on older builds.
 MAX_RULES_PER_SET = 200_000
-MODULE_MAX_ENCODED_BYTES = 900_000
 DEFAULT_SPLIT_LIMIT = 90_000
 CHINA_TZ = timezone(timedelta(hours=8))
 
@@ -637,20 +634,6 @@ def dedupe_sorted(rules: Iterable[Rule]) -> list[Rule]:
     return sorted(set(rules), key=lambda rule: (rule[0], rule[1]))
 
 
-def collapse_suffixes(rules: Iterable[Rule]) -> list[Rule]:
-    """Drop suffixes already covered by a shorter suffix in the same set."""
-    ordered = dedupe_sorted(rules)
-    suffixes = {value for rule_type, value in ordered if rule_type == 2}
-    result: list[Rule] = []
-    for rule_type, value in ordered:
-        if rule_type == 2:
-            labels = value.split(".")
-            if any(".".join(labels[index:]) in suffixes for index in range(1, len(labels))):
-                continue
-        result.append((rule_type, value))
-    return result
-
-
 def denied_direct_value(value: str, denylist: set[str]) -> bool:
     return any(value == blocked or value.endswith("." + blocked) for blocked in denylist)
 
@@ -912,149 +895,6 @@ def validate_arrs(path: Path, expected_rules: int, expected_routing: int = 1) ->
         raise RuntimeError(f"{path}: {count} rules exceeds the {MAX_RULES_PER_SET} limit")
     if len(seen) != count:
         raise RuntimeError(f"{path}: duplicate rules found")
-
-
-def module_encoded_size(
-    module_name: str,
-    sections: list[tuple[str, int, list[Rule]]],
-    repo: str,
-    subscription_name: str = "Policy.amod",
-    updated_at: float = 788_000_000.0,
-) -> int:
-    """Estimate the UTF-8 JSON size Anywhere stores for a module."""
-    module = {
-        "id": "00000000-0000-0000-0000-000000000000",
-        "name": module_name,
-        "enabled": True,
-        "subscriptionURL": f"https://github.com/{repo}/releases/latest/download/{subscription_name}",
-        "routingRuleSets": [],
-        "mitmRuleSets": [],
-        "updatedAt": updated_at,
-    }
-    for index, (name, _routing, rules) in enumerate(sections, start=1):
-        module["routingRuleSets"].append(
-            {
-                "id": f"00000000-0000-0000-0000-{index:012d}",
-                "name": name,
-                "rules": [{"type": rule_type, "value": value} for rule_type, value in rules],
-            }
-        )
-    encoded = json.dumps(
-        module,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return len(encoded)
-
-
-def write_amod(
-    path: Path,
-    module_name: str,
-    sections: list[tuple[str, int, list[Rule]]],
-    source_note: str,
-    generated_at: str,
-) -> dict[str, object]:
-    """Write a module that bundles routing sets with different actions."""
-    lines = [
-        f"name = {module_name}",
-        f"# Generated at {generated_at}",
-        f"# Source: {source_note}",
-        "",
-    ]
-    set_info: list[dict[str, object]] = []
-    for name, routing, rules in sections:
-        if routing not in (0, 1, 2):
-            raise ValueError(f"routing must be 0 (Default), 1 (DIRECT) or 2 (REJECT), got {routing}")
-        lines.extend(
-            [
-                "[Routing]",
-                f"name = {name}",
-                f"routing = {routing}",
-                f"# Rules: {len(rules)}",
-                "",
-            ]
-        )
-        lines.extend(f"{rule_type}, {value}" for rule_type, value in rules)
-        lines.append("")
-        set_info.append({"name": name, "rules": len(rules), "routing": routing})
-
-    data = "\n".join(lines).encode("utf-8")
-    path.write_bytes(data)
-    return {
-        "file": path.name,
-        "name": module_name,
-        "rules": sum(len(rules) for _name, _routing, rules in sections),
-        "bytes": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "routing": "MODULE",
-        "sets": set_info,
-    }
-
-
-def validate_amod(path: Path, expected: list[tuple[str, int, int]]) -> None:
-    """Re-parse a generated .amod file and verify every section."""
-    module_name = ""
-    sections: list[dict[str, object]] = []
-    current: dict[str, object] | None = None
-
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if line.lower() == "[routing]":
-            current = {"name": "", "routing": None, "rules": []}
-            sections.append(current)
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            raise RuntimeError(f"{path}: unsupported section {line}")
-        if not line or line.startswith("#") or line.startswith("//"):
-            continue
-        if "=" in line:
-            key, value = line.split("=", 1)
-            key = key.strip().lower()
-            value = value.strip()
-            if current is None:
-                if key == "name":
-                    module_name = value
-                continue
-            if key == "name":
-                current["name"] = value
-            elif key == "routing":
-                if value not in {"0", "1", "2"}:
-                    raise RuntimeError(f"{path}: routing header must be 0, 1 or 2, got {value!r}")
-                current["routing"] = int(value)
-            continue
-        if current is None:
-            continue
-        if "," not in line:
-            raise RuntimeError(f"{path}: invalid rule line: {line!r}")
-        prefix, value = line.split(",", 1)
-        prefix = prefix.strip()
-        value = value.strip()
-        if prefix not in {"0", "1", "2", "3"} or not value:
-            raise RuntimeError(f"{path}: invalid rule line: {line!r}")
-        if len(value.encode("utf-8")) > 65_535:
-            raise RuntimeError(f"{path}: rule value is too long")
-        current["rules"].append((int(prefix), value))
-
-    if not module_name:
-        raise RuntimeError(f"{path}: missing module name header")
-    if len(sections) != len(expected):
-        raise RuntimeError(f"{path}: wrote {len(sections)} sections, expected {len(expected)}")
-
-    for section, (name, routing, count) in zip(sections, expected):
-        if section["name"] != name:
-            raise RuntimeError(f"{path}: section name is {section['name']!r}, expected {name!r}")
-        if section["routing"] != routing:
-            raise RuntimeError(
-                f"{path}: section {name!r} routing is {section['routing']!r}, expected {routing}"
-            )
-        rules = section["rules"]
-        if not isinstance(rules, list) or len(rules) != count:
-            raise RuntimeError(f"{path}: section {name!r} wrote {count} rules but parsed {len(rules)}")
-        if len(set(rules)) != len(rules):
-            raise RuntimeError(f"{path}: section {name!r} contains duplicate rules")
-        if count > MAX_RULES_PER_SET:
-            raise RuntimeError(f"{path}: section {name!r} exceeds the {MAX_RULES_PER_SET} rule limit")
 
 
 def require(label: str, rules: list[Rule], minimum: int) -> None:
@@ -1354,23 +1194,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         explicit_direct_suffixes,
     )
 
-    # One module can carry both the PROXY and REJECT sets.  Collapse redundant
-    # subdomains so the module stays under Anywhere's 900,000-byte JSON limit;
-    # suffix matching semantics are unchanged by the collapse.
-    module_proxy = collapse_suffixes(
-        dedupe_sorted(set(proxy_force) | set(telegram_ip))
-    )
-    module_reject = reject
-    module_sections = [
-        ("Proxy", 0, module_proxy),
-        ("Reject", 2, module_reject),
-    ]
-    module_size = module_encoded_size("Policy", module_sections, args.repo)
-    if module_size > MODULE_MAX_ENCODED_BYTES:
-        raise RuntimeError(
-            f"Policy module encodes to {module_size} bytes, exceeding "
-            f"Anywhere's {MODULE_MAX_ENCODED_BYTES}-byte limit"
-        )
+    # One PROXY subscription: gfw / proxy / Telegram / Steam domains plus
+    # Telegram CIDRs.  No collapse is needed because a .arrs set allows
+    # 200,000 rules and the merged set stays far below that limit.
+    proxy = dedupe_sorted(set(proxy_force) | set(telegram_ip))
 
     require("CN domains", cn_domains, 80_000)
     require("CN IP", cn_ip, 12_000)
@@ -1385,6 +1212,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     require("LAN", lan, 100)
     require("GFW proxy", proxy_force, 5_000)
     require("Telegram IP", telegram_ip, 5)
+    require("Proxy", proxy, 5_000)
     require("iCloud relay reject", reject, 2)
 
     # All DIRECT sets can be merged into one subscription.  Deduplicate
@@ -1501,6 +1329,20 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 1,
             ),
             (
+                "Proxy.arrs",
+                "代理（gfw / proxy / Telegram / Steam）",
+                proxy,
+                "Loyalsoldier gfw + proxy + MetaCubeX telegram + Telegram CIDR + Steam proxy domains",
+                0,
+            ),
+            (
+                "Reject.arrs",
+                "iCloud 私人中继拦截",
+                reject,
+                "iCloud Private Relay domains",
+                2,
+            ),
+            (
                 "GFW-Proxy.arrs",
                 "gfw / proxy / Telegram 代理",
                 proxy_force,
@@ -1535,7 +1377,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         if stale.exists():
             stale.unlink()
 
-    routing_names = {0: "PROXY", 1: "DIRECT", 2: "REJECT"}
+    routing_names = {0: "Default", 1: "DIRECT", 2: "REJECT"}
     files: list[dict[str, object]] = []
     for filename, name, rules, source, routing in outputs:
         path = out_dir / filename
@@ -1549,26 +1391,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             }
         )
         print(f"wrote {path} ({len(rules)} rules)", flush=True)
-
-    amod_path = out_dir / "Policy.amod"
-    amod_info = write_amod(
-        amod_path,
-        "Policy",
-        module_sections,
-        "Merged gfw / proxy / Telegram / Steam PROXY and iCloud Private Relay REJECT",
-        generated_at,
-    )
-    validate_amod(
-        amod_path,
-        [(name, routing, len(rules)) for name, routing, rules in module_sections],
-    )
-    amod_info["encoded_bytes"] = module_size
-    amod_info["source"] = "Merged gfw / proxy / Telegram / Steam PROXY and iCloud Private Relay REJECT"
-    files.append(amod_info)
-    print(
-        f"wrote {amod_path} ({amod_info['rules']} rules, {module_size} encoded bytes)",
-        flush=True,
-    )
 
     source_info: dict[str, dict[str, object]] = {}
     for spec in DOWNLOADS:
@@ -1609,10 +1431,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "onedrive_sync": len(onedrive_sync),
             "custom_direct": len(custom_direct),
             "lan": len(lan),
+            "proxy": len(proxy),
             "gfw_proxy": len(proxy_force),
             "telegram_ip": len(telegram_ip),
             "reject": len(reject),
-            "policy_module": len(module_proxy) + len(module_reject),
             "all_direct": len(all_direct),
         },
     }
@@ -1637,29 +1459,31 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     base_url = f"https://github.com/{args.repo}/releases/latest/download"
     notes = f"""# Anywhere 分流规则 {release_date.replace('.', '-')}
 
-## 订阅
+## 订阅（3 个）
 
-共 2 个：1 个规则订阅 + 1 个模块订阅。
-
-| 类型 | 文件 | 内容 |
+| 文件 | 动作 | 内容 |
 | --- | --- | --- |
-| 规则订阅 | `All-Direct.arrs` | DIRECT：国内域名/IP、Apple、微软中国区、Steam 中国区与下载、游戏下载、OneDrive 同步、自定义域名、局域网 |
-| 模块订阅 | `Policy.amod` | `Proxy` 设为 PROXY；`Reject` 设为 REJECT |
+| `All-Direct.arrs` | DIRECT | 国内域名/IP、Apple、微软中国区、Steam 中国区与下载、游戏下载、OneDrive 同步、自定义域名、局域网 |
+| `Proxy.arrs` | 手动设 PROXY | gfw、proxy、Telegram、Steam 商店/社区/登录/CM |
+| `Reject.arrs` | REJECT | iCloud 私人中继 |
 
 - [All-Direct.arrs]({base_url}/All-Direct.arrs)
-- [Policy.amod]({base_url}/Policy.amod)
+- [Proxy.arrs]({base_url}/Proxy.arrs)
+- [Reject.arrs]({base_url}/Reject.arrs)
+
+> 这 3 个都是 **Routing** 里的 `.arrs` 规则订阅，不是 Modules 模块。
 
 ## 使用方法
 
 1. 路由模式选 **Rule**，默认路由选代理。
 2. 在 **Routing** 添加 `All-Direct.arrs`，动作设为 **DIRECT**。
-3. 在 **Modules** 添加 `Policy.amod` 模块订阅，并启用模块。
-4. 进入该模块，把 `Proxy` 设为 **PROXY**；`Reject` 保持 **REJECT**。
+3. 在 **Routing** 添加 `Proxy.arrs`，动作设为 **PROXY**。
+4. 在 **Routing** 添加 `Reject.arrs`，动作设为 **REJECT**。
 5. 内置服务保持 **Default**。
+6. **国家分流 (Country Bypass)**：建议保留并选 **中国 (CN)** 作为国内流量的额外兜底；它在最底层，不会覆盖上面三个集合。若希望只由规则文件决定，可关闭。
+7. **阻止 DNS 泄漏 (Prevent DNS Leak)**：建议开启；未命中的域名不再本地解析 IP 兜底，减少 DNS 泄漏。国内长尾域名如未收录会走代理，可加入 `Custom-Direct`。
 
-> `Proxy` 的 PROXY 动作首次导入时手动选一次，订阅刷新不会覆盖。
-
-> 模块和规则订阅分开管理，不能把模块拖到 `All-Direct` 上方。模块内的路由集与 `All-Direct` 同在 User 层，按后缀具体程度匹配；完全相同的规则由独立规则订阅优先。
+> `Proxy.arrs` 的文件头只能是 Default，首次导入后手动选一次 **PROXY**；订阅刷新不会覆盖本地动作。
 
 ## 规则内容
 
