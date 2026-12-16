@@ -1,26 +1,26 @@
 {
   "files": {
-    "All-Direct-1.arrs": 67972,
-    "All-Direct-2.arrs": 67972,
-    "All-Direct.arrs": 135944,
+    "All-Direct-1.arrs": 67830,
+    "All-Direct-2.arrs": 67829,
+    "All-Direct.arrs": 135659,
     "Apple.arrs": 1841,
-    "CN-Domains-1.arrs": 57371,
-    "CN-Domains-2.arrs": 57370,
-    "CN-IP.arrs": 18531,
+    "CN-Domains-1.arrs": 57373,
+    "CN-Domains-2.arrs": 57373,
+    "CN-IP.arrs": 18241,
     "Custom-Direct.arrs": 6,
-    "GFW-Proxy.arrs": 26080,
+    "GFW-Proxy.arrs": 26070,
     "Game-Downloads.arrs": 482,
     "Games-CN.arrs": 32,
     "LAN.arrs": 173,
     "Microsoft-CN.arrs": 189,
     "OneDrive-Sync.arrs": 3,
-    "Proxy.arrs": 26092,
+    "Proxy.arrs": 26082,
     "Reject.arrs": 2,
     "Steam-CN.arrs": 17,
     "Steam-Direct.arrs": 14,
     "Telegram-IP.arrs": 12,
     "iCloud-Relay-Reject.arrs": 2
   },
-  "release_tag": "rules-2026.12.15",
-  "updated_at": "2026-12-15T14:31:31Z"
+  "release_tag": "rules-2026.12.16",
+  "updated_at": "2026-12-16T08:52:07Z"
 }
