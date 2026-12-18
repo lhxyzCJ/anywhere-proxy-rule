@@ -1,12 +1,12 @@
 {
   "files": {
-    "All-Direct-1.arrs": 67908,
-    "All-Direct-2.arrs": 67908,
-    "All-Direct.arrs": 135816,
+    "All-Direct-1.arrs": 67937,
+    "All-Direct-2.arrs": 67936,
+    "All-Direct.arrs": 135873,
     "Apple.arrs": 1843,
     "CN-Domains-1.arrs": 57461,
     "CN-Domains-2.arrs": 57461,
-    "CN-IP.arrs": 18216,
+    "CN-IP.arrs": 18273,
     "Custom-Direct.arrs": 6,
     "GFW-Proxy.arrs": 25646,
     "Game-Downloads.arrs": 482,
@@ -21,6 +21,6 @@
     "Telegram-IP.arrs": 12,
     "iCloud-Relay-Reject.arrs": 2
   },
-  "release_tag": "rules-2026.12.18",
-  "updated_at": "2026-12-17T22:37:44Z"
+  "release_tag": "rules-2026.12.19",
+  "updated_at": "2026-12-18T22:34:11Z"
 }
