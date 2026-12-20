@@ -8,19 +8,19 @@
     "CN-Domains-2.arrs": 57463,
     "CN-IP.arrs": 18257,
     "Custom-Direct.arrs": 6,
-    "GFW-Proxy.arrs": 25647,
+    "GFW-Proxy.arrs": 25660,
     "Game-Downloads.arrs": 482,
     "Games-CN.arrs": 32,
     "LAN.arrs": 173,
     "Microsoft-CN.arrs": 189,
     "OneDrive-Sync.arrs": 3,
-    "Proxy.arrs": 25659,
+    "Proxy.arrs": 25672,
     "Reject.arrs": 2,
     "Steam-CN.arrs": 17,
     "Steam-Direct.arrs": 14,
     "Telegram-IP.arrs": 12,
     "iCloud-Relay-Reject.arrs": 2
   },
-  "release_tag": "rules-2026.12.20",
-  "updated_at": "2026-12-19T21:48:10Z"
+  "release_tag": "rules-2026.12.21",
+  "updated_at": "2026-12-20T22:02:34Z"
 }
